@@ -13,7 +13,9 @@ Three reads, all computed on request by the dashboard (no daemon of its own):
   statusLine ``rate_limits`` in ``~/.chela/context/`` (the same files the gear menu's
   context bar reads), a burn rate in %/h from successive samples, and whether that rate
   reaches 100% before the reset. Missing, stale (> :data:`LIMIT_STALE_S`) or
-  already-reset data is ``None`` — UNKNOWN, never 0%.
+  already-reset data is ``None`` — UNKNOWN, never 0%. The rule is
+  :func:`chela.context.limit_verdict`, which ``chela doctor`` shares; it also says when the
+  source is live but not sending a limit (a fresh 7d beside a missing or stale 5h).
 * :func:`aggregate` — one row per transcript file over a window: requests, input /
   cache-write / cache-read / output tokens, a weighted total, the cache-hit rate and a
   ``cache_broken`` flag. Rows are deduped by ``(message.id, requestId)`` (Claude Code
@@ -53,8 +55,6 @@ BROKEN_HIT_RATE = 0.5
 BROKEN_MIN_REQUESTS = 10
 BROKEN_MIN_TOKENS = 1_000_000
 
-# A rate_limits sample older than this is unknown, not a reading.
-LIMIT_STALE_S = 1800
 # Burn rate is measured against a sample at least this much older than the current one,
 # so two writes a few seconds apart don't produce a wild %/h.
 BURN_MIN_GAP_S = 600
@@ -76,6 +76,8 @@ DEFAULT_EXTRA_ROOTS = ("/mnt/c/Users/*/.claude/projects",)
 # CMX-477: the limit read lives in chela.context, so `chela doctor` (in the daemon, which
 # never imports this module) names each limit's producer from the same code.
 from chela.context import LIMIT_KEYS, freshest_limits  # noqa: E402, F401
+# CMX-498: and so is the staleness rule, so the two can never disagree on "unknown".
+from chela.context import LIMIT_STALE_S, limit_verdict  # noqa: E402, F401
 
 
 # ---------------------------------------------------------------------------
@@ -468,14 +470,11 @@ def limits(cache_dir: Path | None = None, now: float | None = None, history: boo
         entry = {"used_pct": None, "resets_at": None, "sampled_at": None,
                  "burn_pct_per_h": None, "projected_pct": None, "hits_100_before_reset": None,
                  "reason": None, "source": None}
-        if b is None:
-            entry["reason"] = "no statusLine or mod rate_limits found"
-        elif now - b[0] > LIMIT_STALE_S:
-            entry["reason"] = f"newest sample is {int((now - b[0]) // 60)} min old"
-            entry["sampled_at"] = b[0]
-        elif b[2] is not None and b[2] <= now:
-            entry["reason"] = "the limit window has reset since the newest sample"
-            entry["sampled_at"] = b[0]
+        state, reason = limit_verdict(best, key, now)
+        entry["state"] = state
+        if state != "ok":
+            entry["reason"] = reason
+            entry["sampled_at"] = b[0] if b is not None else None
         else:
             mtime, pct, reset, source = b
             entry.update(used_pct=pct, resets_at=reset, sampled_at=mtime, source=source)

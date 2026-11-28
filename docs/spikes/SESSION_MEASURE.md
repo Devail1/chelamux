@@ -89,7 +89,7 @@ writes for it. The mod's tests and `tests/test_measure_mod.py` both read that fi
   responses.
 * **An idle session does not fire.** Nothing is measured without a turn or a limit change,
   and a session makes no API calls while idle. Its last snapshot ages out (the reader's
-  `CHELA_CACHE_STALE_SECONDS`; `usage.LIMIT_STALE_S` for the bars) exactly as a statusLine
+  `CHELA_CACHE_STALE_SECONDS`; `context.LIMIT_STALE_S` for the bars and doctor) exactly as a statusLine
   snapshot does. Any other session's turn refreshes the account-wide limits.
 * **Subagent turns** are not main-thread turns [types], so they raise no `"turn"`
   measurement. A limit change they cause can still raise a `"limits"` one (not measured).
@@ -187,8 +187,11 @@ chela doctor | grep -A3 -E 'chela-measure|limits:|session\(s\) fed'
 
 **GO** looks like this:
 * `context/mod/` holds a `<session-id>.json` written at that turn's time;
-* doctor prints `limits: 5h N% (mod) · 7d M% (mod)` on a subscription account (`(statusline)`
-  instead means the statusLine file was newer, which is fine), and `… fed: 1 by the mod …`;
+* doctor prints `limits: 5h N% (mod, …)` and `limits: 7d M% (mod, …)` on a subscription account
+  (`(statusline)` instead means the statusLine file was newer, which is fine), and
+  `… fed: 1 by the mod …`. A limit whose newest sample is stale reads
+  `5h unknown (last seen …)`, and `! … the source isn't sending a 5h limit` means a fresh 7d
+  arrives without one;
 * the account switcher behaves as before.
 
 **NO-GO** looks like this: no file appears after the turn. Find out why with:
