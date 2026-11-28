@@ -190,8 +190,8 @@ chela doctor | grep -A3 -E 'chela-measure|limits:|session\(s\) fed'
 * doctor prints `limits: 5h N% (mod, …)` and `limits: 7d M% (mod, …)` on a subscription account
   (`(statusline)` instead means the statusLine file was newer, which is fine), and
   `… fed: 1 by the mod …`. A limit whose newest sample is stale reads
-  `5h unknown (last seen …)`, and `! … the source isn't sending a 5h limit` means a fresh 7d
-  arrives without one;
+  `5h unknown (last seen …)`, and a reason of "the source isn't sending a 5h limit" means a
+  fresh 7d arrives without one;
 * the account switcher behaves as before.
 
 **NO-GO** looks like this: no file appears after the turn. Find out why with:

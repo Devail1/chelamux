@@ -350,7 +350,9 @@ LIMIT_STALE_S = 1800
 
 
 def ago_text(seconds: float) -> str:
-    """``"12 min"`` under 2 h, ``"5 h"`` under 2 days, else ``"25 days"``."""
+    """``"12 min"`` under 2 h, ``"5 h"`` under 2 days, else ``"25 days"``. A future mtime
+    (clock skew) reads as 0 min, never a negative age."""
+    seconds = max(0.0, seconds)
     if seconds < 2 * 3600:
         return f"{int(seconds // 60)} min"
     if seconds < 2 * 86400:

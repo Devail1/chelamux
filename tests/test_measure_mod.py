@@ -459,8 +459,8 @@ def test_the_doctor_fact_end_to_end_when_every_answer_differs(tmp_path, monkeypa
          "Re-run `chela install-mod`."),
         (OK, "statusLine hook: not in user settings", ""),
         # CMX-498: a 3 h old 5h beside a fresh 7d is a source not sending 5h (no value, no
-        # ✓); the fresh 7d whose window already reset is unknown too, but only information.
-        (WARN, "limits: 5h unknown (last seen 3 h ago)",
+        # ✓, information); the fresh 7d whose window already reset is unknown too.
+        (INFO, "limits: 5h unknown (last seen 3 h ago)",
          "the source isn't sending a 5h limit: recent snapshots carry only 7d "
          "(last seen 3 h ago)"),
         (INFO, "limits: 7d unknown (last seen 0 min ago)",
@@ -518,7 +518,7 @@ def test_a_real_zero_percent_is_printed_as_zero_not_unknown(tmp_path):
 
 @pytest.mark.parametrize("state, pct, level", [
     ("ok", 5.0, OK), ("missing", None, OK), ("stale", None, INFO), ("reset", None, INFO),
-    ("not_sent", None, WARN),
+    ("not_sent", None, INFO),
 ])
 def test_cmx498_each_limit_state_has_its_doctor_level(state, pct, level):
     f = measure_mod._limit_finding("five_hour", {"used_pct": pct, "source": "mod", "age_s": 60,
@@ -560,7 +560,7 @@ def test_cmx498_acceptance_a_25_day_old_5h_has_no_number_and_no_tick(tmp_path, m
     why = ("the source isn't sending a 5h limit: recent snapshots carry only 7d "
            "(last seen 25 days ago)")
     lines = [ln for ln in _doctor_lines() if ln[1].startswith("limits:")]
-    assert lines == [(WARN, "limits: 5h unknown (last seen 25 days ago)", why),
+    assert lines == [(INFO, "limits: 5h unknown (last seen 25 days ago)", why),
                      (OK, "limits: 7d 49% (statusline, 1 min ago)", "")]
     assert "3%" not in lines[0][1]
     lim = usage.limits(cache, now=now, history=False)
@@ -577,7 +577,7 @@ def test_cmx498_a_5h_never_seen_beside_a_fresh_7d_is_not_sent(tmp_path):
     assert got == {"used_pct": None, "source": None, "age_s": None, "state": "not_sent",
                    "reason": "the source isn't sending a 5h limit: recent snapshots carry "
                              "only 7d (never seen)"}
-    assert measure_mod._limit_finding("five_hour", got).level == WARN
+    assert measure_mod._limit_finding("five_hour", got).level == INFO
     assert measure_mod._limit_finding("five_hour", got).title == "limits: 5h unknown"
 
 
@@ -613,7 +613,7 @@ def test_cmx498_seven_day_not_sent_names_7d_and_5h(tmp_path):
 
 
 @pytest.mark.parametrize("seconds, text", [
-    (0, "0 min"), (119 * 60 + 59, "119 min"), (2 * 3600, "2 h"), (47 * 3600, "47 h"),
+    (-90, "0 min"), (0, "0 min"), (119 * 60 + 59, "119 min"), (2 * 3600, "2 h"), (47 * 3600, "47 h"),
     (2 * DAY - 1, "48 h"), (2 * DAY, "2 days"), (24.9 * DAY, "25 days"),
 ])
 def test_cmx498_ago_text(seconds, text):

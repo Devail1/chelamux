@@ -156,13 +156,13 @@ def statusline_wired(settings: Path | None = None) -> bool:
 
 
 def _limit_text(entry: dict) -> str:
+    from chela.context import ago_text      # lazy, like every chela import here
     age = entry.get("age_s")
     if entry.get("used_pct") is None:
         if isinstance(age, (int, float)):
-            from chela.context import ago_text
             return f"unknown (last seen {ago_text(age)} ago)"
         return "unknown"
-    when = f", {int(age // 60)} min ago" if isinstance(age, (int, float)) else ""
+    when = f", {ago_text(age)} ago" if isinstance(age, (int, float)) else ""
     return f"{entry['used_pct']:g}% ({entry.get('source')}{when})"
 
 
@@ -187,15 +187,13 @@ def newest_limits(cache_dir: Path, now: float | None = None) -> dict:
 
 def _limit_finding(key: str, entry: dict):
     """One doctor line per limit, CMX-498: a sample the bars would not show is never a ✓
-    value. A source that is live but not sending this limit is a warning; a stale or reset
-    sample is information. No feed at all stays the quiet ✓ "unknown" of a fresh install."""
+    value. A stale, reset or not-sent limit is information (``i``) with its reason: a
+    source not sending 5h is worth saying, but nothing proves it is broken (the cause was
+    never found). No feed at all stays the quiet ✓ "unknown" of a fresh install."""
     from chela.context import LIMIT_LABELS
-    from chela.runtime_truth import INFO, OK, WARN, Finding
-    state = entry.get("state")
-    if entry.get("used_pct") is not None or state == "missing":
-        level = OK
-    else:
-        level = WARN if state == "not_sent" else INFO
+    from chela.runtime_truth import INFO, OK, Finding
+    known = entry.get("used_pct") is not None or entry.get("state") == "missing"
+    level = OK if known else INFO
     return Finding(level, f"limits: {LIMIT_LABELS[key]} {_limit_text(entry)}",
                    entry.get("reason") or "")
 
