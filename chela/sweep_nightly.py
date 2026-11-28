@@ -1189,6 +1189,12 @@ def cap_issues(sections: list[Section], cap: int) -> list[IssueGroup]:
 OWED_FIELDS = {"file": str, "line": int, "kind": str, "before": str, "after": str, "pr": str}
 # Why an owed mutation left the set: it was measured, or its line is no longer on the base.
 RAN, LINE_GONE = "ran", "line_gone"
+# ⏳ CMX-497: what keeps an owed mutation owed — the battery never reached it, or its suite hit
+# the timeout (CANNOT VERIFY, and a busier box may well finish it). Any other status is an
+# answer that measuring it again would only repeat.
+STILL_OWED = (sweep.UNRUN, sweep.TIMEOUT)
+# Of the owed that ran, the statuses that are a verdict; the rest ran but measured nothing.
+VERDICTS = (judge.KILLED, judge.SURVIVED)
 
 
 def _owed_path(chela_dir: Path | None) -> Path:
@@ -1243,11 +1249,12 @@ def locate_owed(worktree: Path, entry: dict, taken: set) -> int | None:
 def settle_owed(report: sweep.SweepReport, located: list[tuple[dict, int]], gone: list[dict],
                 pr_of: dict[tuple[str, int], str], now: float, keep_survivors: bool,
                 ) -> tuple[list[dict], list[dict]]:
-    """``(owed, dropped)`` after the battery. An owed mutation that RAN — any status but
-    UNRUN: killed, survived, invalid, unparseable, not applied, timed out — is dropped as
-    :data:`RAN`, unless it survived and ``keep_survivors`` (its filing failed); one whose line
-    is gone, or no longer yields it, is dropped as :data:`LINE_GONE`; one the battery did not
-    reach (UNRUN) stays owed at its new line. Then tonight's UNRUN mutations join, each once.
+    """``(owed, dropped)`` after the battery. An owed mutation that RAN — killed, survived,
+    invalid, unparseable, not applied: an answer the next night would only repeat — is dropped
+    as :data:`RAN`, unless it survived and ``keep_survivors`` (its filing failed); one whose
+    line is gone, or no longer yields it, is dropped as :data:`LINE_GONE`; one in
+    :data:`STILL_OWED` (not reached, or its suite timed out) stays owed at its new line. Then
+    tonight's UNRUN mutations join, each once.
     ⏳ CMX-497: only killed/survived used to count as ran — 9 owed mutations that came out
     UNPARSEABLE were measured every night and stayed owed ("9 owed, 0 ran") forever."""
     status = {mutation_id(r.mutation): r.status for r in report.results}
@@ -1257,7 +1264,7 @@ def settle_owed(report: sweep.SweepReport, located: list[tuple[dict, int]], gone
         st = status.get(_entry_id(e, ln))
         if st is None:
             dropped.append({**e, "line": ln, "why": LINE_GONE})
-        elif st == sweep.UNRUN or (st == judge.SURVIVED and keep_survivors):
+        elif st in STILL_OWED or (st == judge.SURVIVED and keep_survivors):
             keep.append({**e, "line": ln})
         else:
             dropped.append({**e, "line": ln, "why": RAN, "status": st})
@@ -1814,6 +1821,8 @@ def _sweep_and_file(wf, worktree: Path, head: str, ref: str, standard: list[dict
     _owed_trend(wf, result, len(owed_now), chela_dir)
     result.update(owed=len(owed_now),
                   owed_ran=sum(1 for d in dropped if d["why"] == RAN),
+                  owed_unmeasured=sum(1 for d in dropped
+                                      if d["why"] == RAN and d["status"] not in VERDICTS),
                   owed_dropped=[f"{d['file']}:{d['line']} {d['kind']} — {d['why']}"
                                 for d in dropped if d["why"] != RAN])
     # ⏳ CMX-455: each dropped line goes to the log; the notice gives only their count.
@@ -2043,6 +2052,10 @@ def _summary(result: dict, compact: bool = False) -> str:
                  + ("carried" if compact else "from earlier nights"))
         if "owed_ran" in result:
             line += f" ({result['owed_ran']} ran"
+            if result.get("owed_unmeasured"):
+                line += (f", {result['owed_unmeasured']} of them "
+                         + ("unmeasured" if compact else "without a verdict (unparseable, "
+                            "invalid or not applied)"))
             if result["owed_dropped"]:
                 line += f"; {len(result['owed_dropped'])} dropped (line gone)"
             if result.get("owed_trimmed"):

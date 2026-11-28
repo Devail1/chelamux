@@ -334,19 +334,23 @@ def test_a_slow_measured_pace_drops_nothing_and_the_battery_gets_the_whole_sampl
     repo = _repo(tmp_path, extra="sweep:\n  budget_seconds: 1000\n")
     chela = tmp_path / "chela"
     _pace(chela, load_workflow(repo / "WORKFLOW.md"), [900.0], [100.0])     # fits 1
-    seen = {}
-
-    def fake(worktree, base, test_cmd, **kw):
-        seen["order"] = kw["order"]
-        return sweep.SweepReport()
-    monkeypatch.setattr(sweep_nightly.sweep, "sweep", fake)
-    _run(repo, chela, Filer())
     muts = [WEAK_MUT,
             sweep.Mutation("other.py", 2, "if-false", "    if x > 100:",
                            "    if False and (x > 100):"),
             sweep.Mutation("other.py", 2, "compare-flip", "    if x > 100:", "    if x <= 100:"),
             sweep.Mutation("other.py", 3, "return-code", "        return 1", "        return 0")]
-    assert len(seen["order"](muts)) == 4
+    seen = {}
+
+    def fake(worktree, base, test_cmd, **kw):        # reaches one, as the budget would
+        seen["order"] = kw["order"](muts)
+        return sweep.SweepReport(results=[
+            sweep.SweepResult(m, judge.KILLED if i == 0 else sweep.UNRUN)
+            for i, m in enumerate(seen["order"])])
+    monkeypatch.setattr(sweep_nightly.sweep, "sweep", fake)
+    res = _run(repo, chela, Filer())
+    assert len(seen["order"]) == 4
+    assert (res["sampled"], res["sample_dropped"], res["unrun"], res["owed"]) == (4, 0, 3, 3)
+    assert "dropped" not in res["summary"]
 
 
 def test_a_night_orders_its_prs_newest_first_by_the_bases_log(tmp_path, monkeypatch):

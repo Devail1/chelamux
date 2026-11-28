@@ -7,8 +7,9 @@
   dropped" on 11-24. The battery now gets the whole per-PR sample after the owed ones.
   Whatever the budget or a yield does not reach is UNRUN and owed. (CMX-497)
 - **Owed mutations that ran now leave the owed count.** Only killed and survived results
-  used to count as "ran". Owed mutations that came out unparseable, invalid, not applied or
-  timed out stayed owed, and were measured again every night. On 11-27 to 11-29 the notice
-  said "9 owed, 0 ran, 9 owed to the next night" each time. Any result other than UNRUN now
-  takes the mutation off the owed list. The one exception is unchanged: a survivor whose
-  filing failed stays owed. (CMX-497)
+  used to count as "ran". Owed mutations that came out unparseable, invalid or not applied
+  stayed owed, and were measured again every night. On 11-27 to 11-29 the notice said "9
+  owed, 0 ran, 9 owed to the next night" each time. Those results now take the mutation off
+  the owed list, and the notice says how many of the ones that ran gave no verdict. A
+  mutation stays owed when the battery did not reach it, when its suite timed out, or when it
+  survived and its filing failed. (CMX-497)

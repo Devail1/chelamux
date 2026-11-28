@@ -56,7 +56,7 @@ class _Battery:
     ``order`` for what to measure, gives the first ``reach`` of it ``status`` and marks the rest
     UNRUN — the budget running out, as the real battery marks it."""
 
-    def __init__(self, monkeypatch, reach: int, status: str = "KILLED"):
+    def __init__(self, monkeypatch, reach: int, status="KILLED"):
         self.reach, self.status, self.ordered = reach, status, []
         monkeypatch.setattr(sweep_nightly.sweep, "sweep", self)
 
@@ -132,11 +132,12 @@ def test_a_new_mutation_the_battery_never_reached_is_owed_not_dropped(tmp_path, 
     assert {e["file"] for e in _owed(chela, repo)} == {"p0.py", "p1.py"}
 
 
-@pytest.mark.parametrize("status", ["UNPARSEABLE", "INVALID", "NOT_APPLIED", "TIMEOUT",
-                                    "KILLED"])
-def test_the_owed_ledger_counts_down_to_zero_when_the_owed_run(tmp_path, monkeypatch, status):
-    """The 11-28 night: 9 owed, no new PR, all 9 measured. They leave the owed set — whatever
-    they came out as — and the notice says so."""
+@pytest.mark.parametrize("status, unmeasured", [
+    ("UNPARSEABLE", 9), ("INVALID", 9), ("NOT_APPLIED", 9), ("KILLED", 0)])
+def test_the_owed_ledger_counts_down_to_zero_when_the_owed_run(tmp_path, monkeypatch, status,
+                                                                unmeasured):
+    """The 11-28 night: 9 owed, no new PR, all 9 measured. They leave the owed set, whatever
+    answer they came out with, and the notice says which of them gave no verdict."""
     repo = _repo(tmp_path, prs=[({"old.py": _ifs("o", 9)}, "an old PR (#1)", OLD)])
     chela = tmp_path / "chela"
     _owe(chela, repo, "old.py", "o", 9)
@@ -144,11 +145,37 @@ def test_the_owed_ledger_counts_down_to_zero_when_the_owed_run(tmp_path, monkeyp
     res = _run(repo, chela, Filer())
     assert res["prs"] == [] and len(battery.ordered) == 9
     assert (res["owed_carried"], res["owed_ran"], res["owed"]) == (9, 9, 0)
+    assert res["owed_unmeasured"] == unmeasured
     assert _owed(chela, repo) == []
-    assert "9 owed from earlier nights (9 ran) — 0 owed to the next night" in res["summary"]
+    said = (", 9 of them without a verdict (unparseable, invalid or not applied)"
+            if unmeasured else "")
+    assert f"9 owed from earlier nights (9 ran{said}) — 0 owed to the next night" in (
+        res["summary"])
     # The next night has nothing to measure again.
     nxt = _run(repo, chela, Filer(), now=res["at"] + DAY)
     assert (nxt["status"], nxt["reason"]) == ("skipped", "no_merges")
+
+
+def test_an_owed_mutation_whose_suite_timed_out_stays_owed(tmp_path, monkeypatch):
+    """A TIMEOUT is CANNOT VERIFY — a busier box's answer — so it is measured again."""
+    repo = _repo(tmp_path, prs=[({"old.py": _ifs("o", 2)}, "an old PR (#1)", OLD)])
+    chela = tmp_path / "chela"
+    _owe(chela, repo, "old.py", "o", 2)
+    _Battery(monkeypatch, reach=2, status=lambda i: ("TIMEOUT", "KILLED")[i])
+    res = _run(repo, chela, Filer())
+    assert (res["owed_carried"], res["owed_ran"], res["owed_unmeasured"], res["owed"]) == (
+        2, 1, 0, 1)
+    assert [e["line"] for e in _owed(chela, repo)] == [2]
+
+
+def test_the_compact_notice_says_unmeasured_in_one_word():
+    res = {"workflow": "/x/chelamux/WORKFLOW.md", "status": "clean", "filed": [],
+           "survivors": 0, "groups": [], "appended": [],
+           "would_file": [], "already_filed": 0, "failed": [], "warnings": [],
+           "owed_carried": 9, "owed_ran": 9, "owed_unmeasured": 9, "owed_dropped": [],
+           "owed": 0}
+    assert "9 owed carried (9 ran, 9 of them unmeasured)" in sweep_nightly._summary(
+        res, compact=True)
 
 
 def test_owed_the_battery_did_not_reach_stay_owed_and_the_ones_it_ran_count_down(

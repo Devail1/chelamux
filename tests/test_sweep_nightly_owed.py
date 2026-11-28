@@ -359,10 +359,10 @@ def _report(*pairs) -> sweep.SweepReport:
     return sweep.SweepReport(results=[sweep.SweepResult(m, st) for m, st in pairs])
 
 
-# ⏳ CMX-497: every status but UNRUN means the battery reached it — an UNPARSEABLE one is
-# measured (and comes out the same) every night it stays owed.
+# ⏳ CMX-497: every status but UNRUN and TIMEOUT is an answer — an UNPARSEABLE one kept owed
+# is measured (and comes out the same) every night.
 @pytest.mark.parametrize("status, kept", [
-    ("KILLED", False), ("SURVIVED", False), ("UNRUN", True), ("TIMEOUT", False),
+    ("KILLED", False), ("SURVIVED", False), ("UNRUN", True), ("TIMEOUT", True),
     ("INVALID", False), ("NOT_APPLIED", False), ("UNPARSEABLE", False)])
 def test_settle_owed_drops_only_what_ran(status, kept):
     m = _m(line=7)
