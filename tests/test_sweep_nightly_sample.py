@@ -72,7 +72,7 @@ def test_the_sample_takes_k_per_pr_stratified_and_interleaves_the_prs():
     (n1, n2, n3, o1, o2, o3), origin, blamed = _two_prs()
     rank = {"new": 0, "old": 1}
     out, counts = sweep_nightly.sample_order([o1, o2, o3, n1, n2, n3], [], blamed, origin,
-                                             k=2, cap=None, pr_rank=rank)
+                                             k=2, pr_rank=rank)
     # Each PR's first before any PR's second; the newer PR's two cover both its operators.
     assert out == [n1, o1, n3, o2]
     assert counts == {"new": 6, "sampled": 4, "dropped": 2, "prs": 2}
@@ -81,32 +81,27 @@ def test_the_sample_takes_k_per_pr_stratified_and_interleaves_the_prs():
 def test_the_sample_follows_the_pr_rank_and_an_unranked_pr_comes_last():
     (n1, n2, n3, o1, o2, o3), origin, blamed = _two_prs()
     out, _ = sweep_nightly.sample_order([n1, n2, n3, o1, o2, o3], [], blamed, origin, k=1,
-                                        cap=None, pr_rank={"old": 0})
+                                        pr_rank={"old": 0})
     assert out == [o1, n1]
 
 
-def test_the_cap_cuts_the_sample_after_the_owed_but_never_below_one_per_pr():
+def test_a_large_owed_backlog_never_shrinks_the_sample():
+    """⏳ CMX-497: the owed come first, then the WHOLE per-PR sample — a backlog bigger than a
+    night once cut the sample to one per PR, and the cut was dropped, never owed."""
     (n1, n2, n3, o1, o2, o3), origin, blamed = _two_prs()
-    owed_mut = _m("z.py", 9)
-    owed = [sweep_nightly.mutation_id(owed_mut)]
-    muts = [n1, n2, n3, o1, o2, o3, owed_mut]
+    owed_muts = [_m("z.py", i) for i in range(1, 288)]               # 287 owed, as on 11-24
+    owed = [sweep_nightly.mutation_id(m) for m in owed_muts]
     rank = {"new": 0, "old": 1}
-    # cap 4: the owed one, then 3 of the sample.
-    out, counts = sweep_nightly.sample_order(muts, owed, blamed, origin, k=3, cap=4,
-                                             pr_rank=rank)
-    assert out == [owed_mut, n1, o1, n3]
-    assert (counts["sampled"], counts["dropped"]) == (3, 3)
-    # cap 1 is all taken by the owed — still one per PR.
-    out, counts = sweep_nightly.sample_order(muts, owed, blamed, origin, k=3, cap=1,
-                                             pr_rank=rank)
-    assert out == [owed_mut, n1, o1]
-    assert (counts["sampled"], counts["dropped"], counts["prs"]) == (2, 4, 2)
+    out, counts = sweep_nightly.sample_order([n1, n2, n3, o1, o2, o3, *owed_muts], owed,
+                                             blamed, origin, k=3, pr_rank=rank)
+    assert out == [*owed_muts, n1, o1, n3, o2, n2, o3]
+    assert counts == {"new": 6, "sampled": 6, "dropped": 0, "prs": 2}
 
 
-def test_the_sample_at_the_11_21_scale_measures_every_pr_and_owes_no_more_than_it_fits():
-    """15 PRs, 1,145 mutations, K=20, a 180-minute budget at the measured ~71 s a mutation
-    (142 in 2.8 h) with a 5-minute baseline: the sample fits the night, every PR gets its
-    share (at least one, at most K), and the rest is dropped — not owed."""
+def test_the_sample_at_the_11_21_scale_takes_k_of_every_pr_and_drops_only_the_rest():
+    """15 PRs, 1,150 mutations, K=20: each PR gives min(K, its count) — 300 in all — and only
+    the 850 over K are dropped. What the night's budget does not reach is the battery's UNRUN
+    (owed), not the sample's to drop."""
     muts, origin, blamed = [], {}, {}
     for p in range(15):
         for i in range(76 if p < 5 else 77):
@@ -115,16 +110,11 @@ def test_the_sample_at_the_11_21_scale_measures_every_pr_and_owes_no_more_than_i
             origin[(m.file, m.line)] = f"sha{p}"
             blamed.setdefault(m.file, set()).add(m.line)
     assert len(muts) == 1150
-    cap = sweep_nightly.capacity(sweep.SweepBudget(seconds=10800.0, max_mutations=400),
-                                 71.0, 300.0)
-    assert cap == 147
-    out, counts = sweep_nightly.sample_order(muts, [], blamed, origin, k=20, cap=cap)
+    out, counts = sweep_nightly.sample_order(muts, [], blamed, origin, k=20)
     per_pr = {f"p{p}.py": sum(1 for m in out if m.file == f"p{p}.py") for p in range(15)}
-    assert len(out) == 147 and counts["dropped"] == 1150 - 147
-    assert all(9 <= n <= 10 for n in per_pr.values())
-    # Without a pace the K-per-PR rule alone holds: min(K, count) each.
-    out, counts = sweep_nightly.sample_order(muts, [], blamed, origin, k=20, cap=None)
-    assert len(out) == 300 and counts["dropped"] == 850
+    assert len(out) == 300 and counts == {"new": 1150, "sampled": 300, "dropped": 850,
+                                          "prs": 15}
+    assert set(per_pr.values()) == {20}
 
 
 @pytest.mark.parametrize("raw, want", [(None, 20), (5, 5), (0, 20), (-1, 20), (True, 20),
@@ -167,15 +157,6 @@ def test_trim_owed_keeps_k_per_pr_stratified_oldest_first_and_counts_the_rest():
 
 
 # --- the pace ----------------------------------------------------------------------------
-
-
-def test_capacity_is_none_without_a_pace_and_the_seconds_over_the_median_with_one():
-    b = sweep.SweepBudget(seconds=1000.0, max_mutations=3)
-    assert sweep_nightly.capacity(b, None) is None
-    assert sweep_nightly.capacity(b, 0.0) is None
-    assert sweep_nightly.capacity(b, 100.0, 150.0) == 8
-    assert sweep_nightly.capacity(b, 100.0) == 10
-    assert sweep_nightly.capacity(b, 100.0, 5000.0) == 0
 
 
 def _report(*pairs, seconds=0.0, battery=0.0):
@@ -345,21 +326,27 @@ def test_a_night_measures_k_per_pr_and_drops_the_rest_unowed(tmp_path, notices):
     assert len(pace["mutation"]) == 2 and len(pace["overhead"]) == 1
 
 
-def test_a_night_sizes_its_sample_by_the_measured_pace(tmp_path):
+def test_a_slow_measured_pace_drops_nothing_and_the_battery_gets_the_whole_sample(
+        tmp_path, monkeypatch):
+    """⏳ CMX-497: a pace that fits one mutation in the budget once cut the sample to the
+    floor of one per PR and dropped the rest; now the battery gets all four, and what it does
+    not reach is UNRUN and owed."""
     repo = _repo(tmp_path, extra="sweep:\n  budget_seconds: 1000\n")
     chela = tmp_path / "chela"
-    _pace(chela, load_workflow(repo / "WORKFLOW.md"), [400.0], [100.0])     # fits 2
-    res = _run(repo, chela, Filer())
-    assert (res["mutations"], res["sampled"], res["sample_dropped"]) == (2, 2, 2)
+    _pace(chela, load_workflow(repo / "WORKFLOW.md"), [900.0], [100.0])     # fits 1
+    seen = {}
 
-
-def test_a_night_takes_the_measured_overhead_off_its_budget_before_it_sizes(tmp_path):
-    """(1000 - 500) // 300 = 1 → the floor of one per PR (2); 1000 // 300 would take 3."""
-    repo = _repo(tmp_path, extra="sweep:\n  budget_seconds: 1000\n")
-    chela = tmp_path / "chela"
-    _pace(chela, load_workflow(repo / "WORKFLOW.md"), [300.0], [500.0])
-    res = _run(repo, chela, Filer())
-    assert (res["mutations"], res["sampled"], res["sample_dropped"]) == (2, 2, 2)
+    def fake(worktree, base, test_cmd, **kw):
+        seen["order"] = kw["order"]
+        return sweep.SweepReport()
+    monkeypatch.setattr(sweep_nightly.sweep, "sweep", fake)
+    _run(repo, chela, Filer())
+    muts = [WEAK_MUT,
+            sweep.Mutation("other.py", 2, "if-false", "    if x > 100:",
+                           "    if False and (x > 100):"),
+            sweep.Mutation("other.py", 2, "compare-flip", "    if x > 100:", "    if x <= 100:"),
+            sweep.Mutation("other.py", 3, "return-code", "        return 1", "        return 0")]
+    assert len(seen["order"](muts)) == 4
 
 
 def test_a_night_orders_its_prs_newest_first_by_the_bases_log(tmp_path, monkeypatch):

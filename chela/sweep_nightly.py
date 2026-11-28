@@ -55,9 +55,11 @@ every same-shape site; slice 3/3 (CMX-305) files them in the tracker and tells t
   ever measure its line. Each UNRUN mutation (file, line, kind, its line before and after, the
   PR its line blames to) is OWED, in ``$CHELA_DIR/sweep-nightly/owed.json``, and the next night
   measures the owed ones FIRST, inside the same budget — on a night with no new merge too. One
-  leaves the set only once it ran (killed or survived; a survivor whose filing failed stays
-  owed) or no line of its file reads as it did any more (``line_gone``) — the notice says
-  which. An unreadable store is CANNOT VERIFY, never "nothing owed".
+  leaves the set only once it ran — whatever it came out as, but a survivor whose filing
+  failed stays owed (CMX-497: an UNPARSEABLE one counted as never run, so the same 9 were
+  re-measured every night and the owed count never went down) — or no line of its file reads
+  as it did any more (``line_gone``) — the notice says which. An unreadable store is CANNOT
+  VERIFY, never "nothing owed".
   CMX-439: each day's last owed count is kept in ``owed-history.json``; the notice says how
   it moved since the day before, and when it grew :data:`OWED_GROWTH_ALERT_DAYS` days running
   it says that too — a backlog that only grows is not a quiet night. An unreadable history is
@@ -65,10 +67,12 @@ every same-shape site; slice 3/3 (CMX-305) files them in the tracker and tells t
 * **Sampled** (CMX-455). 11-21: 15 PRs merged 1,145 mutations while the battery measures ~50
   an hour, so owing every one grew the backlog every night (620 → 1,007). A night now takes
   at most ``sweep.per_pr_sample`` (default 20) of each merged PR, stratified by operator, its
-  PRs interleaved so each gets its first before any gets its second, and no more in all than
-  the budget fits at the MEASURED pace (``pace.json``: the median seconds per mutation and
-  per run's baseline) — never below one per PR. The rest is DROPPED, counted in the notice,
-  never owed; the owed backlog is held to the same per-PR share. A daemon-started run with
+  PRs interleaved so each gets its first before any gets its second. Only what is over that
+  per-PR share is DROPPED, counted in the notice, never owed; what the budget or a yield does
+  not reach is UNRUN and OWED like any other (CMX-497: a cut to the pace-sized capacity, taken
+  after the owed, dropped all but one per PR — "sampled 1 of 25" on a 287-owed night). The
+  owed backlog is held to the same per-PR share. ``pace.json`` keeps the MEASURED pace (the
+  median seconds per mutation and per run's baseline). A daemon-started run with
   less of the day's budget left than one mutation needs (baseline + one, at the median; 5 min
   with no pace yet) does not start: it is ``budget_spent``, quiet, and ends the day.
 * **The covered window.** The last 24 h — or, after a night that could not look, back to the
@@ -1185,7 +1189,6 @@ def cap_issues(sections: list[Section], cap: int) -> list[IssueGroup]:
 OWED_FIELDS = {"file": str, "line": int, "kind": str, "before": str, "after": str, "pr": str}
 # Why an owed mutation left the set: it was measured, or its line is no longer on the base.
 RAN, LINE_GONE = "ran", "line_gone"
-RAN_STATUSES = (judge.KILLED, judge.SURVIVED)
 
 
 def _owed_path(chela_dir: Path | None) -> Path:
@@ -1240,23 +1243,24 @@ def locate_owed(worktree: Path, entry: dict, taken: set) -> int | None:
 def settle_owed(report: sweep.SweepReport, located: list[tuple[dict, int]], gone: list[dict],
                 pr_of: dict[tuple[str, int], str], now: float, keep_survivors: bool,
                 ) -> tuple[list[dict], list[dict]]:
-    """``(owed, dropped)`` after the battery. An owed mutation that ran (killed or survived)
-    is dropped — unless it survived and ``keep_survivors`` (its filing failed); one whose line
-    is gone, or no longer yields it, is dropped as :data:`LINE_GONE`; any other stays owed at
-    its new line. Then tonight's UNRUN mutations join, each once."""
+    """``(owed, dropped)`` after the battery. An owed mutation that RAN — any status but
+    UNRUN: killed, survived, invalid, unparseable, not applied, timed out — is dropped as
+    :data:`RAN`, unless it survived and ``keep_survivors`` (its filing failed); one whose line
+    is gone, or no longer yields it, is dropped as :data:`LINE_GONE`; one the battery did not
+    reach (UNRUN) stays owed at its new line. Then tonight's UNRUN mutations join, each once.
+    ⏳ CMX-497: only killed/survived used to count as ran — 9 owed mutations that came out
+    UNPARSEABLE were measured every night and stayed owed ("9 owed, 0 ran") forever."""
     status = {mutation_id(r.mutation): r.status for r in report.results}
     keep: list[dict] = []
     dropped = [{**e, "why": LINE_GONE} for e in gone]
     for e, ln in located:
         st = status.get(_entry_id(e, ln))
-        if st == judge.SURVIVED and keep_survivors:
-            keep.append({**e, "line": ln})
-        elif st in RAN_STATUSES:
-            dropped.append({**e, "line": ln, "why": RAN, "status": st})
-        elif st is None:
+        if st is None:
             dropped.append({**e, "line": ln, "why": LINE_GONE})
-        else:
+        elif st == sweep.UNRUN or (st == judge.SURVIVED and keep_survivors):
             keep.append({**e, "line": ln})
+        else:
+            dropped.append({**e, "line": ln, "why": RAN, "status": st})
     known = {_entry_id(e, e["line"]) for e in keep}
     for r in report._with(sweep.UNRUN):
         m = r.mutation
@@ -1273,8 +1277,12 @@ def settle_owed(report: sweep.SweepReport, located: list[tuple[dict, int]], gone
 # every one grew the backlog every night (620 → 1,007) and the oldest PRs were never reached.
 # A night now measures at most `sweep.per_pr_sample` of each merged PR, stratified by operator,
 # its PRs interleaved so each gets its first before any gets its second (what one night does
-# not reach is owed, and the owed run first the next night), and no more in all
-# than the measured pace says the budget fits. The rest is DROPPED — counted, never owed.
+# not reach is owed, and the owed run first the next night). Only what is over that share is
+# DROPPED — counted, never owed.
+# ⏳ CMX-497: the sample was ALSO cut to the budget's capacity at the measured pace, the owed
+# counted first, and the cut was dropped — on 11-24, 287 owed left no room, so the floor of one
+# per PR was all that ran ("sampled 1 of 25 new, 24 dropped"). What the budget does not reach is
+# now UNRUN in the battery and owed, never dropped.
 
 
 def per_pr_sample(wf) -> int:
@@ -1308,15 +1316,16 @@ def stratified(items: list, k: int, kind=lambda m: m.kind) -> list:
 
 
 def sample_order(muts: list[sweep.Mutation], owed: list[tuple], blamed: dict[str, set[int]],
-                 origin: dict[tuple[str, int], str], k: int, cap: int | None,
+                 origin: dict[tuple[str, int], str], k: int,
                  pr_rank: dict[str, int] | None = None) -> tuple[list[sweep.Mutation], dict]:
     """``(order, counts)``: what tonight's battery measures, in order. Every OWED mutation
     first (oldest first); then tonight's merges' — at most ``k`` per PR (``origin``: the PR a
     line blames to), :func:`stratified` by operator, the PRs interleaved in ``pr_rank`` order
-    (the base's log) so every PR gets its first before any gets its second, and cut at ``cap``
-    in all, owed included — never below one per PR. What is not taken is DROPPED, not owed:
-    ``counts`` says how many (``new``, ``sampled``, ``dropped``, ``prs``). Another mutation
-    of a line swept only because it is owed is left out — an earlier night measured it."""
+    (the base's log) so every PR gets its first before any gets its second. Only what is over
+    ``k`` for its PR is DROPPED, not owed: ``counts`` says how many (``new``, ``sampled``,
+    ``dropped``, ``prs``). The order is never cut to the budget — what the battery does not
+    reach is UNRUN, and owed. Another mutation of a line swept only because it is owed is left
+    out — an earlier night measured it."""
     by_id = {mutation_id(m): m for m in muts}
     first = [by_id[i] for i in owed if i in by_id]
     owed_ids = set(owed)
@@ -1329,8 +1338,6 @@ def sample_order(muts: list[sweep.Mutation], owed: list[tuple], blamed: dict[str
     prs = sorted(groups, key=lambda sha: rank.get(sha, len(rank)))
     picks = [stratified(groups[sha], k) for sha in prs]
     new = [p[i] for i in range(max(map(len, picks), default=0)) for p in picks if i < len(p)]
-    if cap is not None:
-        new = new[:max(cap - len(first), len(prs))]
     return first + new, {"new": len(rest), "sampled": len(new),
                          "dropped": len(rest) - len(new), "prs": len(prs)}
 
@@ -1420,15 +1427,6 @@ def min_start_seconds(wf, chela_dir: Path | None = None) -> float:
     left ran nothing, used 8 min on its baseline, and sent an "UNRUN" notice."""
     per, over = pace(wf, chela_dir)
     return DEFAULT_MIN_START_SECONDS if per is None else per + over
-
-
-def capacity(budget: sweep.SweepBudget, per: float | None, over: float = 0.0) -> int | None:
-    """How many mutations ``budget``'s seconds fit at the measured pace: less one run's
-    overhead, at the median per mutation. ``None`` (no cut) with no pace measured. Its
-    ``max_mutations`` is the battery's own cap: what is over it is UNRUN and owed."""
-    if not per:
-        return None
-    return int(max(budget.seconds - over, 0.0) // per)
 
 
 # --- the run --------------------------------------------------------------------------------
@@ -1760,13 +1758,11 @@ def _sweep_and_file(wf, worktree: Path, head: str, ref: str, standard: list[dict
     prune_evidence(chela_dir)
     cfg = judge.judge_suite_config(wf)
     budget = budget if budget is not None else nightly_budget(wf)
-    per, over = pace(wf, chela_dir)
-    cap = capacity(budget, per, over)
     rank = {c["sha"]: i for i, c in enumerate(standard)}      # the base's log: newest first
     counts: dict = {}
 
     def order(muts: list[sweep.Mutation]) -> list[sweep.Mutation]:
-        out, n = sample_order(muts, first, lines, origin, k, cap, rank)
+        out, n = sample_order(muts, first, lines, origin, k, rank)
         counts.update(n)
         return out
     # ⏳ CMX-400: an agent waiting for the suite slot stops the battery between mutations —
