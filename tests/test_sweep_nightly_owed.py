@@ -318,8 +318,8 @@ def _e(m: sweep.Mutation, pr="`abc` PR (#1)", since=1.0) -> dict:
 
 
 def _owed_first(muts, owed, blamed):
-    """CMX-455's :func:`sample_order` with no sample cut: one PR, room for all."""
-    return sweep_nightly.sample_order(muts, owed, blamed, {}, k=100, cap=None)[0]
+    """CMX-455's :func:`sample_order` with room for all: one PR."""
+    return sweep_nightly.sample_order(muts, owed, blamed, {}, k=100)[0]
 
 
 def test_owed_first_puts_the_owed_first_in_owed_order_and_drops_unowed_extras():
@@ -359,9 +359,11 @@ def _report(*pairs) -> sweep.SweepReport:
     return sweep.SweepReport(results=[sweep.SweepResult(m, st) for m, st in pairs])
 
 
+# ⏳ CMX-497: every status but UNRUN and TIMEOUT is an answer — an UNPARSEABLE one kept owed
+# is measured (and comes out the same) every night.
 @pytest.mark.parametrize("status, kept", [
-    (judge.KILLED, False), (judge.SURVIVED, False), (sweep.UNRUN, True),
-    (sweep.TIMEOUT, True), (judge.INVALID, True), (sweep.NOT_APPLIED, True)])
+    ("KILLED", False), ("SURVIVED", False), ("UNRUN", True), ("TIMEOUT", True),
+    ("INVALID", False), ("NOT_APPLIED", False), ("UNPARSEABLE", False)])
 def test_settle_owed_drops_only_what_ran(status, kept):
     m = _m(line=7)
     e = _e(_m(line=5))
