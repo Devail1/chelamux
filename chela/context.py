@@ -342,6 +342,47 @@ MOD_CACHE_SUBDIR = "mod"
 
 # The plan limits chela draws a bar for (usage.limits); a gateway's spend_limit is not one.
 LIMIT_KEYS = ("five_hour", "seven_day")
+LIMIT_LABELS = {"five_hour": "5h", "seven_day": "7d"}
+# A rate_limits sample older than this is unknown, not a reading. ONE rule for the Cost
+# tab's bars (usage.limits) and `chela doctor` (measure_mod), CMX-498: doctor once printed
+# a 25-day-old 5h sample as a ✓ value while the bar called it unknown.
+LIMIT_STALE_S = 1800
+
+
+def ago_text(seconds: float) -> str:
+    """``"12 min"`` under 2 h, ``"5 h"`` under 2 days, else ``"25 days"``. A future mtime
+    (clock skew) reads as 0 min, never a negative age."""
+    seconds = max(0.0, seconds)
+    if seconds < 2 * 3600:
+        return f"{int(seconds // 60)} min"
+    if seconds < 2 * 86400:
+        return f"{round(seconds / 3600)} h"
+    return f"{round(seconds / 86400)} days"
+
+
+def limit_verdict(best: dict, key: str, now: float) -> tuple[str, str | None]:
+    """``(state, reason)`` for limit ``key`` from :func:`freshest_limits`'s ``best``.
+
+    ``state`` is ``"ok"`` (reason None) or why the value is UNKNOWN: ``"missing"`` (never
+    sampled), ``"stale"`` (older than :data:`LIMIT_STALE_S`), ``"reset"`` (the window reset
+    since the sample), or ``"not_sent"``: missing or stale while ANOTHER limit is fresh, so
+    the producer is live but not sending this one (seen 11-24: every recent snapshot carried
+    only ``seven_day``).
+    """
+    b = best.get(key)
+    if b is not None and now - b[0] <= LIMIT_STALE_S:
+        if b[2] is not None and b[2] <= now:
+            return "reset", "the limit window has reset since the newest sample"
+        return "ok", None
+    fresh = [k for k in LIMIT_KEYS
+             if k != key and k in best and now - best[k][0] <= LIMIT_STALE_S]
+    if fresh:
+        seen = f"last seen {ago_text(now - b[0])} ago" if b is not None else "never seen"
+        return "not_sent", (f"the source isn't sending a {LIMIT_LABELS[key]} limit: recent "
+                            f"snapshots carry only {LIMIT_LABELS[fresh[0]]} ({seen})")
+    if b is None:
+        return "missing", "no statusLine or mod rate_limits found"
+    return "stale", f"newest sample is {ago_text(now - b[0])} old"
 
 
 def cache_files(cache_dir: Path) -> list[tuple[Path, str]]:

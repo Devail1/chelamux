@@ -156,27 +156,46 @@ def statusline_wired(settings: Path | None = None) -> bool:
 
 
 def _limit_text(entry: dict) -> str:
-    if entry.get("used_pct") is None:
-        return "unknown"
+    from chela.context import ago_text      # lazy, like every chela import here
     age = entry.get("age_s")
-    when = f", {int(age // 60)} min ago" if isinstance(age, (int, float)) else ""
+    if entry.get("used_pct") is None:
+        if isinstance(age, (int, float)):
+            return f"unknown (last seen {ago_text(age)} ago)"
+        return "unknown"
+    when = f", {ago_text(age)} ago" if isinstance(age, (int, float)) else ""
     return f"{entry['used_pct']:g}% ({entry.get('source')}{when})"
 
 
 def newest_limits(cache_dir: Path, now: float | None = None) -> dict:
-    """``{five_hour|seven_day: {used_pct, source, age_s, reason}}``: the newest sample of
-    each limit and who wrote it, at any age (the bars' own staleness rules are
-    chela.usage's, which the daemon does not import)."""
+    """``{five_hour|seven_day: {used_pct, source, age_s, state, reason}}``: the newest
+    sample of each limit and who wrote it. ``used_pct`` is None unless the sample passes
+    the bars' own rule (:func:`chela.context.limit_verdict`, CMX-498); ``age_s`` and
+    ``source`` still name the newest sample, so doctor can say when it was last seen."""
     from chela import context
     now = time.time() if now is None else now
     best = context.freshest_limits(cache_dir)
     out = {}
     for key in context.LIMIT_KEYS:
         b = best.get(key)
-        out[key] = ({"used_pct": None, "source": None, "age_s": None,
-                     "reason": "no statusLine or mod rate_limits found"} if b is None else
-                    {"used_pct": b[1], "source": b[3], "age_s": now - b[0], "reason": None})
+        state, reason = context.limit_verdict(best, key, now)
+        out[key] = {"used_pct": b[1] if state == "ok" else None,
+                    "source": b[3] if b is not None else None,
+                    "age_s": now - b[0] if b is not None else None,
+                    "state": state, "reason": reason}
     return out
+
+
+def _limit_finding(key: str, entry: dict):
+    """One doctor line per limit, CMX-498: a sample the bars would not show is never a ✓
+    value. A stale, reset or not-sent limit is information (``i``) with its reason: a
+    source not sending 5h is worth saying, but nothing proves it is broken (the cause was
+    never found). No feed at all stays the quiet ✓ "unknown" of a fresh install."""
+    from chela.context import LIMIT_LABELS
+    from chela.runtime_truth import INFO, OK, Finding
+    known = entry.get("used_pct") is not None or entry.get("state") == "missing"
+    level = OK if known else INFO
+    return Finding(level, f"limits: {LIMIT_LABELS[key]} {_limit_text(entry)}",
+                   entry.get("reason") or "")
 
 
 def report(chela_dir: Path, state: dict) -> list:
@@ -202,10 +221,7 @@ def report(chela_dir: Path, state: dict) -> list:
     out.append(Finding(OK, "statusLine hook: " + ("wired in user settings" if state["statusline"]
                                                     else "not in user settings")))
     lim = state["limits"]
-    out.append(Finding(OK, f"limits: 5h {_limit_text(lim['five_hour'])} · "
-                             f"7d {_limit_text(lim['seven_day'])}",
-                       "; ".join(f"{k}: {lim[k].get('reason')}" for k in ("five_hour", "seven_day")
-                                 if lim[k].get("used_pct") is None)))
+    out.extend(_limit_finding(k, lim[k]) for k in ("five_hour", "seven_day"))
     sessions = state["sessions"]
     if sessions:
         rows = [f"{sid[:8]}: {feeding(ages)}" + (" (both fresh)" if len(ages) > 1 else "")

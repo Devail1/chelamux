@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from chela import config, context, main, measure_mod, runtime_truth, usage
-from chela.runtime_truth import OK, WARN
+from chela.runtime_truth import INFO, OK, WARN
 
 REPO = Path(__file__).resolve().parent.parent
 MOD = REPO / "chela" / "mods" / "chela-measure"
@@ -354,7 +354,8 @@ def test_statusline_wired(tmp_path, settings, wired):
 
 
 def _state(tmp_path, **over):
-    lim = {k: {"used_pct": None, "reason": "no statusLine or mod rate_limits found", "source": None}
+    lim = {k: {"used_pct": None, "reason": "no statusLine or mod rate_limits found", "source": None,
+               "state": "missing"}
            for k in ("five_hour", "seven_day")}
     base = {"mod": None, "packaged_version": "0.1.0", "statusline": False, "limits": lim,
             "sessions": {}}
@@ -366,7 +367,7 @@ def test_doctor_with_nothing_installed_is_quiet_but_says_unknown(tmp_path):
     assert all(f.level == OK for f in found)
     titles = [f.title for f in found]
     assert "chela-measure mod: not installed" in titles
-    assert "limits: 5h unknown · 7d unknown" in titles
+    assert "limits: 5h unknown" in titles and "limits: 7d unknown" in titles
     assert "no session has a fresh statusLine or mod snapshot" in titles
 
 
@@ -393,7 +394,7 @@ def test_doctor_names_the_source_of_each_limit_and_session(tmp_path):
                                                       sessions=sessions, statusline=True))
     by_title = {f.title: f for f in found}
     assert all(f.level == OK for f in found)
-    assert "limits: 5h 23.5% (mod) · 7d 7% (statusline)" in by_title
+    assert "limits: 5h 23.5% (mod)" in by_title and "limits: 7d 7% (statusline)" in by_title
     assert "statusLine hook: wired in user settings" in by_title
     fed = by_title["2 session(s) fed: 1 by the mod, 1 by the statusLine"]
     assert fed.detail == "- aaaaaaaa: mod (both fresh)\n    - bbbbbbbb: statusline"
@@ -406,6 +407,8 @@ def test_the_doctor_fact_reads_this_chelas_files_end_to_end(tmp_path, monkeypatc
     chela_dir, claude = tmp_path / "cd", tmp_path / "claude"
     monkeypatch.setattr(config, "CHELA_DIR", chela_dir)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    # Before the recorded payload's resets_at, so its 5h window is still open (CMX-498).
+    monkeypatch.setattr(time, "time", lambda: 1792238400 - 3600)
     _write(chela_dir / "context" / "mod" / f"{SID}.json", MEASURE["file"], age=1)
     # Two sessions, so the session count cannot be a constant and both producers are named.
     _write(chela_dir / "context" / "by-session" / "bbbbbbbb-2.json", {}, age=1)
@@ -417,7 +420,8 @@ def test_the_doctor_fact_reads_this_chelas_files_end_to_end(tmp_path, monkeypatc
     assert [(f.level, f.title) for f in found] == [
         (OK, f"chela-measure mod 0.1.0 installed at {claude / 'skills' / 'chela-measure'}"),
         (OK, "statusLine hook: wired in user settings"),
-        (OK, "limits: 5h 23.5% (mod, 0 min ago) · 7d 7% (mod, 0 min ago)"),
+        (OK, "limits: 5h 23.5% (mod, 0 min ago)"),
+        (OK, "limits: 7d 7% (mod, 0 min ago)"),
         (OK, "2 session(s) fed: 1 by the mod, 1 by the statusLine"),
     ]
     assert found[-1].detail == "- 0f0f0f0f: mod\n    - bbbbbbbb: statusline"
@@ -454,7 +458,13 @@ def test_the_doctor_fact_end_to_end_when_every_answer_differs(tmp_path, monkeypa
         (WARN, "chela-measure installed is 0.0.9, this chela ships 0.1.0",
          "Re-run `chela install-mod`."),
         (OK, "statusLine hook: not in user settings", ""),
-        (OK, "limits: 5h 23.5% (mod, 180 min ago) · 7d 9% (statusline, 0 min ago)", ""),
+        # CMX-498: a 3 h old 5h beside a fresh 7d is a source not sending 5h (no value, no
+        # ✓, information); the fresh 7d whose window already reset is unknown too.
+        (INFO, "limits: 5h unknown (last seen 3 h ago)",
+         "the source isn't sending a 5h limit: recent snapshots carry only 7d "
+         "(last seen 3 h ago)"),
+        (INFO, "limits: 7d unknown (last seen 0 min ago)",
+         "the limit window has reset since the newest sample"),
         (OK, "1 session(s) fed: 0 by the mod, 1 by the statusLine",
          "- 0f0f0f0f: statusline (both fresh)"),
     ]
@@ -470,7 +480,8 @@ def test_the_doctor_fact_end_to_end_with_nothing_there(tmp_path, monkeypatch):
          "`chela install-mod` feeds the 5h/7d limits, context and cost from "
          "Claude Code's session.measure hook, with no statusLine."),
         (OK, "statusLine hook: not in user settings", ""),
-        (OK, "limits: 5h unknown · 7d unknown", f"five_hour: {why}; seven_day: {why}"),
+        (OK, "limits: 5h unknown", why),
+        (OK, "limits: 7d unknown", why),
         (OK, "no session has a fresh statusLine or mod snapshot", ""),
     ]
 
@@ -497,11 +508,120 @@ def test_an_unreadable_usage_owner_is_a_warning_never_fatal(monkeypatch):
 def test_a_real_zero_percent_is_printed_as_zero_not_unknown(tmp_path):
     """A limit that truly reads 0% is a figure; only a missing one is unknown."""
     lim = {"five_hour": {"used_pct": 0.0, "source": "mod", "age_s": 119.9, "reason": None},
-           "seven_day": {"used_pct": None, "source": None, "age_s": None, "reason": "why"}}
-    line = next(f for f in measure_mod.report(tmp_path, _state(tmp_path, limits=lim))
-                if f.title.startswith("limits:"))
-    assert (line.title, line.detail) == ("limits: 5h 0% (mod, 1 min ago) · 7d unknown",
-                                         "seven_day: why")
+           "seven_day": {"used_pct": None, "source": None, "age_s": None, "state": "stale",
+                         "reason": "why"}}
+    lines = [(f.level, f.title, f.detail) for f in measure_mod.report(tmp_path, _state(tmp_path, limits=lim))
+             if f.title.startswith("limits:")]
+    assert lines == [(OK, "limits: 5h 0% (mod, 1 min ago)", ""),
+                     (INFO, "limits: 7d unknown", "why")]
+
+
+@pytest.mark.parametrize("state, pct, level", [
+    ("ok", 5.0, OK), ("missing", None, OK), ("stale", None, INFO), ("reset", None, INFO),
+    ("not_sent", None, INFO),
+])
+def test_cmx498_each_limit_state_has_its_doctor_level(state, pct, level):
+    f = measure_mod._limit_finding("five_hour", {"used_pct": pct, "source": "mod", "age_s": 60,
+                                                 "state": state, "reason": "r" if pct is None else None})
+    assert f.level == level
+    assert f.title == ("limits: 5h 5% (mod, 1 min ago)" if pct is not None
+                       else "limits: 5h unknown (last seen 1 min ago)")
+    assert f.detail == ("" if pct is not None else "r")
+
+
+# --- CMX-498: doctor shares the bars' staleness rule ---------------------------------------
+
+DAY = 86400
+
+
+def _cmx498_world(chela_dir: Path, now: float, five_age: float | None, seven_age: float = 60):
+    """A status-line feed whose recent snapshots carry only seven_day, and (optionally) an
+    older one that still carried five_hour — the account seen 11-24."""
+    cache = chela_dir / "context"
+    if five_age is not None:
+        p = _write(cache / "by-session" / "aaaaaaaa-old.json",
+                   {"rate_limits": {"five_hour": {"used_percentage": 3, "resets_at": now - five_age + 3600}}})
+        os.utime(p, (now - five_age, now - five_age))
+    p = _write(cache / "by-session" / "bbbbbbbb-new.json",
+               {"rate_limits": {"seven_day": {"used_percentage": 49, "resets_at": now + 3 * DAY}}})
+    os.utime(p, (now - seven_age, now - seven_age))
+    return cache
+
+
+def test_cmx498_acceptance_a_25_day_old_5h_has_no_number_and_no_tick(tmp_path, monkeypatch):
+    """🔴 GUARD (acceptance): a fresh 7d beside a 25-day-old 5h — doctor prints no 5h
+    figure and no ✓ for it, and says the source is not sending 5h; the Cost tab's read
+    (usage.limits) gives the same verdict and reason."""
+    now = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(config, "CHELA_DIR", tmp_path / "cd")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    cache = _cmx498_world(tmp_path / "cd", now, five_age=24.9 * DAY)
+    why = ("the source isn't sending a 5h limit: recent snapshots carry only 7d "
+           "(last seen 25 days ago)")
+    lines = [ln for ln in _doctor_lines() if ln[1].startswith("limits:")]
+    assert lines == [(INFO, "limits: 5h unknown (last seen 25 days ago)", why),
+                     (OK, "limits: 7d 49% (statusline, 1 min ago)", "")]
+    assert "3%" not in lines[0][1]
+    lim = usage.limits(cache, now=now, history=False)
+    assert (lim["five_hour"]["used_pct"], lim["five_hour"]["state"], lim["five_hour"]["reason"]) \
+        == (None, "not_sent", why)
+    assert lim["five_hour"]["sampled_at"] == now - 24.9 * DAY
+    assert (lim["seven_day"]["used_pct"], lim["seven_day"]["state"]) == (49, "ok")
+
+
+def test_cmx498_a_5h_never_seen_beside_a_fresh_7d_is_not_sent(tmp_path):
+    now = 1_800_000_000
+    cache = _cmx498_world(tmp_path, now, five_age=None)
+    got = measure_mod.newest_limits(cache, now=now)["five_hour"]
+    assert got == {"used_pct": None, "source": None, "age_s": None, "state": "not_sent",
+                   "reason": "the source isn't sending a 5h limit: recent snapshots carry "
+                             "only 7d (never seen)"}
+    assert measure_mod._limit_finding("five_hour", got).level == INFO
+    assert measure_mod._limit_finding("five_hour", got).title == "limits: 5h unknown"
+
+
+def test_cmx498_both_stale_is_plain_stale_information_not_a_missing_source(tmp_path):
+    """When nothing is fresh, the feed is simply idle: unknown with its age, as info."""
+    now = 1_800_000_000
+    cache = _cmx498_world(tmp_path, now, five_age=3 * 3600, seven_age=1801)
+    lim = measure_mod.newest_limits(cache, now=now)
+    assert (lim["five_hour"]["state"], lim["five_hour"]["reason"]) == \
+        ("stale", "newest sample is 3 h old")
+    assert (lim["seven_day"]["state"], lim["seven_day"]["reason"]) == \
+        ("stale", "newest sample is 30 min old")
+    assert lim["seven_day"]["used_pct"] is None and lim["seven_day"]["source"] == "statusline"
+    f = measure_mod._limit_finding("seven_day", lim["seven_day"])
+    assert (f.level, f.title) == (INFO, "limits: 7d unknown (last seen 30 min ago)")
+
+
+@pytest.mark.parametrize("seven_age, five_state", [(1800, "not_sent"), (1801, "stale")])
+def test_cmx498_the_other_limit_is_fresh_up_to_and_including_the_cutoff(tmp_path, seven_age, five_state):
+    now = 1_800_000_000
+    cache = _cmx498_world(tmp_path, now, five_age=DAY, seven_age=seven_age)
+    assert measure_mod.newest_limits(cache, now=now)["five_hour"]["state"] == five_state
+
+
+def test_cmx498_seven_day_not_sent_names_7d_and_5h(tmp_path):
+    now = 1_800_000_000
+    p = _write(tmp_path / "a.json", {"rate_limits": {"five_hour": {"used_percentage": 1,
+                                                                    "resets_at": now + 600}}})
+    os.utime(p, (now, now))
+    got = measure_mod.newest_limits(tmp_path, now=now)["seven_day"]
+    assert (got["state"], got["reason"]) == (
+        "not_sent", "the source isn't sending a 7d limit: recent snapshots carry only 5h (never seen)")
+
+
+@pytest.mark.parametrize("seconds, text", [
+    (-90, "0 min"), (0, "0 min"), (119 * 60 + 59, "119 min"), (2 * 3600, "2 h"), (47 * 3600, "47 h"),
+    (2 * DAY - 1, "48 h"), (2 * DAY, "2 days"), (24.9 * DAY, "25 days"),
+])
+def test_cmx498_ago_text(seconds, text):
+    assert context.ago_text(seconds) == text
+
+
+def test_cmx498_the_stale_cutoff_is_thirty_minutes():
+    assert context.LIMIT_STALE_S == 1800 and usage.LIMIT_STALE_S == 1800
 
 
 def test_the_cli_says_where_the_mod_writes(tmp_path, monkeypatch, capsys):
@@ -561,15 +681,18 @@ def test_the_cli_remove_refuses_a_foreign_folder(tmp_path, monkeypatch, capsys):
     assert "not removing it" in capsys.readouterr().err
 
 
-def test_newest_limits_names_the_producer_and_age_at_any_age(ctx):
+def test_newest_limits_names_the_producer_and_age_but_no_stale_value(ctx):
+    """CMX-498: the producer and age of a stale sample are still named; its value is not."""
     _write(ctx / "mod" / f"{SID}.json", MEASURE["file"], age=3 * 3600)
     _write(ctx / "by-session" / f"{SID}.json",
-           {"rate_limits": {"seven_day": {"used_percentage": 9, "resets_at": 1}}}, age=60)
+           {"rate_limits": {"seven_day": {"used_percentage": 9, "resets_at": time.time() + DAY}}},
+           age=60)
     lim = measure_mod.newest_limits(ctx, now=time.time())
-    assert (lim["five_hour"]["used_pct"], lim["five_hour"]["source"]) == (23.5, "mod")
+    assert (lim["five_hour"]["used_pct"], lim["five_hour"]["source"]) == (None, "mod")
     assert 3 * 3600 - 5 < lim["five_hour"]["age_s"] < 3 * 3600 + 60
     assert (lim["seven_day"]["used_pct"], lim["seven_day"]["source"]) == (9, "statusline")
-    assert measure_mod._limit_text(lim["five_hour"]) == "23.5% (mod, 180 min ago)"
+    assert measure_mod._limit_text(lim["five_hour"]) == "unknown (last seen 3 h ago)"
+    assert measure_mod._limit_text(lim["seven_day"]) == "9% (statusline, 1 min ago)"
 
 
 @pytest.mark.parametrize("bad", [[1, 2], "five_hour", 5, None])
@@ -583,6 +706,7 @@ def test_a_file_whose_rate_limits_is_not_an_object_is_skipped(ctx, bad):
 def test_newest_limits_with_no_producer_is_unknown(ctx):
     lim = measure_mod.newest_limits(ctx)
     assert lim["seven_day"] == {"used_pct": None, "source": None, "age_s": None,
+                                "state": "missing",
                                 "reason": "no statusLine or mod rate_limits found"}
     assert measure_mod._limit_text(lim["seven_day"]) == "unknown"
 
